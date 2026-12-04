@@ -27,5 +27,40 @@ def check_action(db: dict, name: str, arguments: dict) -> list[str]:
             new_item_ids are empty or of different lengths (positions must pair up one-to-one)
     Each rule id appears at most once.
     """
-    # TODO(Block 1.1 – policy rules): encode rules R0-R4 of policy.md
-    raise NotImplementedError("TODO(Block 1.1 – policy rules)")
+    if name not in ("cancel_pending_order", "modify_pending_order_address",
+                    "return_delivered_order_items", "exchange_delivered_order_items"):
+        return []
+    order = db["orders"].get(arguments.get("order_id"))
+    if order is None:
+        return ["R0"]
+    out = set()
+    if name == "cancel_pending_order":
+        if order["status"] != "pending" or arguments.get("reason") not in ALLOWED_CANCEL_REASONS:
+            out.add("R1")
+    elif name == "modify_pending_order_address":
+        if order["status"] != "pending":
+            out.add("R2")
+    elif name == "return_delivered_order_items":
+        pm = arguments.get("payment_method_id")
+        hist = order.get("payment_history") or []
+        original = hist[0]["payment_method_id"] if hist else None
+        user = db["users"].get(order.get("user_id"), {})
+        own_gift = isinstance(pm, str) and pm.startswith("gift_card_") and pm in user.get("payment_methods", {})
+        if order["status"] != "delivered" or not (pm == original and original is not None or own_gift):
+            out.add("R3")
+    else:  # exchange_delivered_order_items
+        old_ids = arguments.get("item_ids") or []
+        new_ids = arguments.get("new_item_ids") or []
+        bad = order["status"] != "delivered" or not old_ids or len(old_ids) != len(new_ids)
+        if not bad:
+            by_id = {it["item_id"]: it for it in order["items"]}
+            for old, new in zip(old_ids, new_ids):
+                it = by_id.get(old)
+                product = db["products"].get(it["product_id"]) if it else None
+                variant = product["variants"].get(new) if product else None
+                if variant is None or not variant.get("available") or new == old:
+                    bad = True
+                    break
+        if bad:
+            out.add("R4")
+    return sorted(out)

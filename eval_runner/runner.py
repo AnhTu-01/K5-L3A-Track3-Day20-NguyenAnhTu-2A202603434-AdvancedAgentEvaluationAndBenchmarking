@@ -62,6 +62,16 @@ class CostMeter:
         return agent + sim
 
 
+def _make_clock(tag: str):
+    """Per-attempt deterministic clock: ticks forward one second per call, never shared between attempts."""
+    state = {"n": 0}
+
+    def clock() -> str:
+        state["n"] += 1
+        return f"2026-12-03T00:{state['n'] // 60 % 60:02d}:{state['n'] % 60:02d}Z"
+    return clock
+
+
 def _portable_path(path: str | Path) -> str:
     """POSIX path relative to the lab root when possible, so summaries carry no machine-specific home directory."""
     p = Path(path).resolve()
@@ -109,12 +119,14 @@ def run(benchmark: str, task_ids_file: str | Path, n_trials: int, max_budget_usd
                 task = tasks[task_id]
                 for trial in range(n_trials):
                     for attempt in range(guard["max_retries"] + 1):
-                        # TODO(Pre-flight 1 – budget cap): HARD cap — stop the whole job before an attempt if spent >= max_budget_usd
-                        # OR if spent + max_attempt_usd > max_budget_usd (the next attempt could push spend past the cap).
-                        # Checking only spent >= cap lets the job overshoot by one attempt.
-                        raise NotImplementedError("TODO(Pre-flight 1 – budget cap)")
-                        # TODO(Pre-flight 2 – reset database): every attempt (retries included) starts from a fresh DB with its own clock
-                        raise NotImplementedError("TODO(Pre-flight 2 – reset database)")
+                        # Pre-flight 1: hard cap checked BEFORE every attempt (incl. retries). The next attempt is
+                        # estimated by the most expensive attempt so far, so spend can never pass the cap.
+                        if spent >= max_budget_usd or spent + max_attempt_usd > max_budget_usd:
+                            raise BudgetExceeded(f"spent {spent:.6f} + next<= {max_attempt_usd:.6f} "
+                                                 f"> cap {max_budget_usd}")
+                        # Pre-flight 2: pristine DB and a fresh clock for EVERY attempt (retries included).
+                        env.reset()
+                        env.clock = _make_clock(f"{task_id}|{trial}|{attempt}")
                         initial_hash = end_state_hash(env.db)
                         seed = f"{cfg['seed']}|{task_id}|{trial}|{attempt}"
                         ep = run_episode(task, env, h, m, s, seed=seed, max_turns=guard["max_turns"])
